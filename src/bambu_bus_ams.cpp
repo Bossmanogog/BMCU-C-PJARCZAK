@@ -121,7 +121,16 @@ bambubus_long_packge_data printer_data_long;
 
 static uint8_t online_detect_prefix_now = 0x0Cu;
 static bool have_registered = false;
+static bool printer_service_seen = false;
 static uint8_t online_detect_phase = 0u;
+
+// Reports once whether the printer polled this unit since the last call.
+bool bambubus_take_service_seen(void)
+{
+    const bool seen = printer_service_seen;
+    printer_service_seen = false;
+    return seen;
+}
 
 bool bambubus_registered(void)
 {
@@ -645,6 +654,7 @@ void get_package_motion(bambubus_printer_motion_package_struct *package_recv, in
     const uint8_t fixed_ams_num = bambubus_ams_num();
     const uint8_t local_ams_idx = bambubus_local_ams_index();
     if (in.ams_num != fixed_ams_num) return;
+    printer_service_seen = true;
 
     const uint8_t ams_idx = local_ams_idx;
     if (!ams[ams_idx].online) return;
@@ -827,6 +837,7 @@ void get_package_stu_motion(bambubus_printer_stu_motion_package_struct *package_
     const uint8_t fixed_ams_num = bambubus_ams_num();
     const uint8_t local_ams_idx = bambubus_local_ams_index();
     if (in.ams_num != fixed_ams_num) return;
+    printer_service_seen = true;
 
     const uint8_t ams_idx = local_ams_idx;
     if (!ams[ams_idx].online) return;
@@ -1025,6 +1036,7 @@ void get_package_long_packge_MC_online(unsigned char *buf, int length)
     if (printer_data_long.data_length < 1u) return;
     if (!ams[local_ams_idx].online) return;
     if (printer_data_long.datas[0] != fixed_ams_num) return;
+    printer_service_seen = true;
 
     unsigned char resp[6] = {fixed_ams_num, 0x00, 0x00, 0x00, 0x00, 0x00};
 
@@ -1209,7 +1221,12 @@ void get_package_long_packge_serial_number(unsigned char *buf, int length)
 //0x46 // 70
 //0x50 // 80
 //0x5A // 90
-unsigned char long_packge_version_version_and_name_AMS08[] = {0x00, 0x00, 0x00, 0x0B , // verison number
+// Reported AMS version, stored in reverse: 0x57,0x06,0x00,0x01 = 01.00.06.87.
+// V11 reported 11.00.00.00, which the printer shows as a firmware mismatch.
+#ifndef BMCU_REPORTED_AMS_VERSION
+#define BMCU_REPORTED_AMS_VERSION 0x57, 0x06, 0x00, 0x01
+#endif
+unsigned char long_packge_version_version_and_name_AMS08[] = {BMCU_REPORTED_AMS_VERSION , // verison number
                                                               0x41, 0x4D, 0x53, 0x30, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 //unsigned char long_packge_version_version_and_name_AMS2PRO[] = {
 //    0x00, 0x00, 0x00, 0x5A,

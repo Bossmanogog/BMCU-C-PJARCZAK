@@ -10,7 +10,26 @@
 #include "bambu_bus_ams.h"
 #include "ADC_DMA.h"
 #include "Debug_log.h"
+#include "rejoin_policy.h"
+#include "ch32v20x.h"
 #include <string.h>
+
+// Automatic reconnect to the printer (see rejoin_policy.h). 0 = off.
+#ifndef BMCU_REJOIN
+#define BMCU_REJOIN 1
+#endif
+#ifndef BMCU_REJOIN_IDLE_MS
+#define BMCU_REJOIN_IDLE_MS 60000
+#endif
+#ifndef BMCU_REJOIN_SILENCE_MS
+#define BMCU_REJOIN_SILENCE_MS 10000
+#endif
+#ifndef BMCU_REJOIN_MIN_UPTIME_MS
+#define BMCU_REJOIN_MIN_UPTIME_MS 60000
+#endif
+#ifndef BMCU_REJOIN_OFFLINE_MS
+#define BMCU_REJOIN_OFFLINE_MS 4000
+#endif
 
 WS2812_class SYS_RGB;
 WS2812_class RGBOUT[4];
@@ -192,6 +211,42 @@ void ams_datas_save_run()
         g_fil_dirty &= (uint8_t)~(1u << fil);
 }
 
+#if BMCU_REJOIN
+static rejoin::State g_rejoin;
+static constexpr rejoin::Config kRejoinCfg = {
+    BMCU_REJOIN_IDLE_MS, BMCU_REJOIN_SILENCE_MS, BMCU_REJOIN_MIN_UPTIME_MS };
+
+// Go silent on the bus so the printer sees a disconnect, then reset the MCU.
+// The motors stay braked.
+static void rejoin_restart(void)
+{
+    for (uint8_t i = 0; i < 4u; i++) Motion_control_set_PWM(i, 0);
+    bus_shutdown();
+
+    SYS_RGB.set_RGB(0x18, 0x00, 0x18, 0); // purple = reconnecting
+    delay(5);
+    RGB_update();
+
+    delay(BMCU_REJOIN_OFFLINE_MS);
+    NVIC_SystemReset();
+}
+
+static void rejoin_run(bool link_ok)
+{
+    rejoin::Input in;
+    in.now_ms     = time_ms64();
+    in.link_ok    = link_ok;
+    in.registered = bambubus_registered() && !bambubus_arrange_wait();
+    in.printer_use = Motion_control_printer_use();
+    in.busy       = Motion_control_is_busy();
+    in.serviced   = bambubus_take_service_seen();
+    in.safe       = !g_state_dirty && !g_fil_dirty && Flash_background_idle() &&
+                    Motion_control_restart_safe() && bus_background_ready();
+
+    if (rejoin::step(g_rejoin, kRejoinCfg, in)) rejoin_restart();
+}
+#endif
+
 int main(void)
 {
     SystemInit();
@@ -261,6 +316,9 @@ int main(void)
     bus_init();
 
     DEBUG("START\n");
+#if BMCU_REJOIN
+    rejoin::reset(g_rejoin, time_ms64());
+#endif
 
     while (1)
     {
@@ -288,5 +346,8 @@ int main(void)
         Motion_control_run(error);
         Flash_background_run();
         RGB_update();
+#if BMCU_REJOIN
+        rejoin_run(error == 0);
+#endif
     }
 }

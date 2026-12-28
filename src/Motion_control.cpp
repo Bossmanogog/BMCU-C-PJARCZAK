@@ -2028,10 +2028,13 @@ public:
 _MOTOR_CONTROL MOTOR_CONTROL[4] = {_MOTOR_CONTROL(0), _MOTOR_CONTROL(1), _MOTOR_CONTROL(2), _MOTOR_CONTROL(3)};
 float _MOTOR_CONTROL::x_prev[4] = {0,0,0,0};
 
+static int g_last_pwm[kChCount] = {};
+
 void Motion_control_set_PWM(uint8_t CHx, int PWM)
 {
     if (CHx >= kChCount) return;
     if (PWM && !MC_PULL_calibration_is_valid(CHx)) PWM = 0;
+    g_last_pwm[CHx] = PWM;
     uint16_t set1 = 0, set2 = 0;
 
     if (PWM > 0)       set1 = (uint16_t)PWM;
@@ -2826,6 +2829,55 @@ static void motor_motion_run(int error, uint64_t time_now, uint32_t now_ticks)
         }
         MC_PULL_ONLINE_RGB_set(i, r, g, b, is_filament_rgb);
     }
+}
+
+// Is the printer using a channel, or is filament loaded in the toolhead?
+bool Motion_control_printer_use(void)
+{
+    if (ams_state_get_loaded() != 0xFFu) return true;
+
+    const auto &A = ams[motion_control_ams_num];
+    if (A.now_filament_num < kChCount) return true;
+
+    for (uint8_t i = 0; i < kChCount; i++)
+        if (A.filament[i].motion != _filament_motion::idle) return true;
+    return false;
+}
+
+// Is anything running that a reset would interrupt? Includes autoload and
+// manual auto-unload.
+bool Motion_control_is_busy(void)
+{
+    if (Motion_control_printer_use()) return true;
+
+    for (uint8_t i = 0; i < kChCount; i++)
+    {
+        if (filament_now_position[i] != filament_idle) return true;
+        if (auto_unload_active[i] || auto_unload_arm[i]) return true;
+#if BMCU_DM_TWO_MICROSWITCH
+        if (dm_auto_state[i] != DM_AUTO_IDLE) return true;
+#endif
+    }
+    return false;
+}
+
+// Safe to reset: all motors stopped, no fault latched, no calibration gesture,
+// and every inserted channel calibrated (otherwise boot would ask for a new
+// calibration).
+bool Motion_control_restart_safe(void)
+{
+    if (Motion_control_is_busy() || g_hold_ch >= 0) return false;
+
+    for (uint8_t i = 0; i < kChCount; i++)
+    {
+        if (g_last_pwm[i] != 0) return false;
+        if (g_on_use_low_latch[i] || g_on_use_jam_latch[i]) return false;
+        if (filament_channel_inserted[i] && !MC_PULL_calibration_is_valid(i)) return false;
+#if BMCU_DM_TWO_MICROSWITCH
+        if (dm_fail_latch[i]) return false;
+#endif
+    }
+    return true;
 }
 
 bool Motion_control_filament_present(uint8_t ch)
